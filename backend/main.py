@@ -286,6 +286,30 @@ def delete_user_ingredient(
 # Gestión de Recetas (Historial)
 # ==========================================
 
+@app.post("/recipes/{id}/rate")
+def rate_recipe(
+    id: int,
+    rate_data: RateRecipeRequest,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user)
+):
+    # Validar rango de 1 a 5 estrellas obligatoriamente
+    if rate_data.rating < 1 or rate_data.rating > 5:
+        raise HTTPException(status_code=400, detail="La calificación debe estar estrictamente entre 1 y 5 estrellas.")
+
+    recipe = db.query(models.Recipe).filter(
+        models.Recipe.id == id,
+        models.Recipe.user_id == current_user.id
+    ).first()
+
+    if not recipe:
+        raise HTTPException(status_code=404, detail="Receta no encontrada en tu historial.")
+
+    recipe.rating = rate_data.rating
+    db.commit()
+
+    return {"message": f"Receta calificada con {rate_data.rating} estrellas correctamente."}
+
 @app.get("/recipes", response_model=list[RecipeResponse])
 def get_user_recipes(
     db: Session = Depends(get_db), 
