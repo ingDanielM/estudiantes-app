@@ -222,6 +222,52 @@ def get_user_ingredients(
         )
     return result
 
+@app.put("/ingredients/{id}", response_model=UserIngredientResponse)
+def update_user_ingredient(
+    id: int,
+    ingredient_data: IngredientUpdate,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user)
+):
+    # Buscar el ingrediente asegurando que pertenezca al usuario activo
+    user_ing = db.query(models.UserIngredient).filter(
+        models.UserIngredient.id == id,
+        models.UserIngredient.user_id == current_user.id
+    ).first()
+
+    if not user_ing:
+        raise HTTPException(status_code=404, detail="Ingrediente no encontrado en tu inventario.")
+
+    user_ing.quantity = ingredient_data.quantity
+    db.commit()
+    db.refresh(user_ing)
+
+    return UserIngredientResponse(
+        id=user_ing.id,
+        ingredient_name=user_ing.ingredient.name,
+        quantity=user_ing.quantity
+    )
+
+
+@app.delete("/ingredients/{id}")
+def delete_user_ingredient(
+    id: int,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user)
+):
+    user_ing = db.query(models.UserIngredient).filter(
+        models.UserIngredient.id == id,
+        models.UserIngredient.user_id == current_user.id
+    ).first()
+
+    if not user_ing:
+        raise HTTPException(status_code=404, detail="Ingrediente no encontrado en tu inventario.")
+
+    db.delete(user_ing)
+    db.commit()
+
+    return {"message": "Ingrediente eliminado de tu inventario correctamente."}
+
 # ==========================================
 # CRUD Estudiantes
 # ==========================================
