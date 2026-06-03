@@ -11,6 +11,9 @@ import datetime
 import json
 from database import engine, SessionLocal
 
+# Importar el servicio de inteligencia artificial
+from services.llm_service import generate_recipe_from_llm
+
 # Crear tablas en la base de datos
 models.Base.metadata.create_all(bind=engine)
 
@@ -283,39 +286,65 @@ def delete_user_ingredient(
 
 
 # ==========================================
-# Gestión de Recetas (Historial)
+# Gestión de Recetas e Integración con IA
 # ==========================================
 
-@app.post("/recipes/{id}/rate")
-def rate_recipe(
-    id: int,
-    rate_data: RateRecipeRequest,
+@app.post("/recipes/generate", response_model=RecipeResponse)
+def generate_recipe(
     db: Session = Depends(get_db),
     current_user: models.User = Depends(get_current_user)
 ):
-    # Validar rango de 1 a 5 estrellas obligatoriamente
-    if rate_data.rating < 1 or rate_data.rating > 5:
-        raise HTTPException(status_code=400, detail="La calificación debe estar estrictamente entre 1 y 5 estrellas.")
+    # 1. Leer los ingredientes del usuario desde la BD
+    user_ingredients = db.query(models.UserIngredient).filter(
+        models.UserIngredient.user_id == current_user.id
+    ).all()
 
-    recipe = db.query(models.Recipe).filter(
-        models.Recipe.id == id,
-        models.Recipe.user_id == current_user.id
-    ).first()
+    if not user_ingredients:
+        raise HTTPException(
+            status_code=400,
+            detail="Tu inventario está vacío. Agrega ingredientes antes de intentar generar una receta con la IA."
+        )
 
-    if not recipe:
-        raise HTTPException(status_code=404, detail="Receta no encontrada en tu historial.")
+    # Extraer únicamente los nombres de los ingredientes para enviárselos al prompt
+    ingredients_list = [item.ingredient.name for item in user_ingredients]
 
-    recipe.rating = rate_data.rating
+    # 2 y 3. Construir prompt, enviar solicitud a OpenRouter y recibir/parsear JSON
+    recipe_data = generate_recipe_from_llm(ingredients_list=ingredients_list)
+
+    # 4. Guardar la receta estructurada en la Base de Datos
+    new_recipe = models.Recipe(
+        user_id=current_user.id,
+        nombre_plato=recipe_data["nombre_plato"],
+        ingredientes=json.dumps(recipe_data["ingredientes"]),  # Serializar lista a string plano para SQLite
+        pasos=json.dumps(recipe_data["pasos"]),                # Serializar lista a string plano para SQLite
+        tiempo_estimado=recipe_data["tiempo_estimado"],
+        nivel_dificultad=recipe_data["nivel_dificultad"],
+        rating=None  # Inicialmente no tiene estrellas asignadas
+    )
+
+    db.add(new_recipe)
     db.commit()
+    db.refresh(new_recipe)
 
-    return {"message": f"Receta calificada con {rate_data.rating} estrellas correctamente."}
+    # Retornar la respuesta estructurada de acuerdo a lo mapeado en RecipeResponse
+    return RecipeResponse(
+        id=new_recipe.id,
+        nombre_plato=new_recipe.nombre_plato,
+        ingredientes=recipe_data["ingredientes"],
+        pasos=recipe_data["pasos"],
+        tiempo_estimated=new_recipe.tiempo_estimado,  # Alineado con el modelo
+        tiempo_estimado=new_recipe.tiempo_estimado,
+        nivel_dificultad=new_recipe.nivel_dificultad,
+        rating=new_recipe.rating,
+        created_at=new_recipe.created_at
+    )
+
 
 @app.get("/recipes", response_model=list[RecipeResponse])
 def get_user_recipes(
     db: Session = Depends(get_db), 
     current_user: models.User = Depends(get_current_user)
 ):
-    # Traer todas las recetas del usuario autenticado
     db_recipes = db.query(models.Recipe).filter(models.Recipe.user_id == current_user.id).all()
     
     recipes_list = []
@@ -324,8 +353,8 @@ def get_user_recipes(
             RecipeResponse(
                 id=r.id,
                 nombre_plato=r.nombre_plato,
-                ingredientes=json.loads(r.ingredientes),  # Deserializar string a lista
-                pasos=json.loads(r.pasos),                # Deserializar string a lista
+                ingredientes=json.loads(r.ingredientes),
+                pasos=json.loads(r.pasos),
                 tiempo_estimado=r.tiempo_estimado,
                 nivel_dificultad=r.nivel_dificultad,
                 rating=r.rating,
@@ -352,6 +381,31 @@ def delete_recipe(
     db.delete(recipe)
     db.commit()
     return {"message": "Receta eliminada del historial correctamente."}
+
+
+@app.post("/recipes/{id}/rate")
+def rate_recipe(
+    id: int,
+    rate_data: RateRecipeRequest,
+    db: Session = Depends(get_db),
+    current_user: models.User = Depends(get_current_user)
+):
+    if rate_data.rating < 1 or rate_data.rating > 5:
+        raise HTTPException(status_code=400, detail="La calificación debe estar estrictamente entre 1 y 5 estrellas.")
+
+    recipe = db.query(models.Recipe).filter(
+        models.Recipe.id == id,
+        models.Recipe.user_id == current_user.id
+    ).first()
+
+    if not recipe:
+        raise HTTPException(status_code=404, detail="Receta no encontrada en tu historial.")
+
+    recipe.rating = rate_data.rating
+    db.commit()
+
+    return {"message": f"Receta calificada con {rate_data.rating} estrellas correctamente."}
+
 
 # ==========================================
 # CRUD Estudiantes
