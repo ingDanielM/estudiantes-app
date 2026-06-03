@@ -8,6 +8,7 @@ import auth
 import email_utils
 import secrets
 import datetime
+import json
 from database import engine, SessionLocal
 
 # Crear tablas en la base de datos
@@ -32,7 +33,18 @@ def get_db():
     finally:
         db.close()
 
+# Función auxiliar para obtener el usuario autenticado actual desde la BD
+def get_current_user(email: str = Depends(auth.verify_token), db: Session = Depends(get_db)):
+    user = db.query(models.User).filter(models.User.email == email).first()
+    if not user:
+        raise HTTPException(status_code=401, detail="Usuario no autenticado o no encontrado.")
+    return user
+
+
+# ==========================================
 # Esquemas de validación (Pydantic)
+# ==========================================
+
 class StudentCreate(BaseModel):
     name: str
     age: int
@@ -69,12 +81,26 @@ class OTPVerify(BaseModel):
     email: EmailStr
     otp_code: str
 
+# Nuevos Esquemas para Ingredientes e Inventario
+class IngredientCreate(BaseModel):
+    name: str
+    quantity: str  # Ejemplo: "200g", "3 unidades"
 
+class UserIngredientResponse(BaseModel):
+    id: int
+    ingredient_name: str
+    quantity: str
+
+    class Config:
+        from_attributes = True
+
+
+# ==========================================
 # Autenticación OTP
+# ==========================================
 
 @app.post("/auth/request-otp")
 def request_otp(request: OTPRequest, db: Session = Depends(get_db)):
-    # 1. Buscar o crear el usuario
     user = db.query(models.User).filter(models.User.email == request.email).first()
     if not user:
         user = models.User(email=request.email)
@@ -82,15 +108,12 @@ def request_otp(request: OTPRequest, db: Session = Depends(get_db)):
         db.commit()
         db.refresh(user)
 
-    # 2. Generar código OTP de 6 dígitos
     otp_code = "".join([str(secrets.choice(range(10))) for _ in range(6)])
     
-    # 3. Guardar en base de datos con expiración (10 minutos)
     user.otp_code = otp_code
     user.otp_created_at = datetime.datetime.utcnow()
     db.commit()
 
-    # 4. Enviar correo
     email_sent = email_utils.send_otp_email(to_email=user.email, otp_code=otp_code)
     
     if not email_sent:
@@ -109,7 +132,6 @@ def verify_otp(data: OTPVerify, db: Session = Depends(get_db)):
     if not user.otp_code or user.otp_code != data.otp_code:
         raise HTTPException(status_code=400, detail="Código OTP incorrecto.")
         
-    # Verificar si el código ha expirado (10 minutos)
     if not user.otp_created_at:
         raise HTTPException(status_code=400, detail="El código OTP no es válido.")
         
@@ -117,7 +139,6 @@ def verify_otp(data: OTPVerify, db: Session = Depends(get_db)):
     if datetime.datetime.utcnow() > expiration_time:
         raise HTTPException(status_code=400, detail="El código OTP ha expirado. Solicita uno nuevo.")
 
-    # El código es válido. Limpiar OTP y generar token JWT
     user.otp_code = None
     user.otp_created_at = None
     db.commit()
@@ -126,17 +147,64 @@ def verify_otp(data: OTPVerify, db: Session = Depends(get_db)):
     return {"access_token": access_token, "token_type": "bearer"}
 
 @app.get("/users/me", response_model=UserResponse)
-def read_users_me(email: str = Depends(auth.verify_token), db: Session = Depends(get_db)):
-    user = db.query(models.User).filter(models.User.email == email).first()
-    if user is None:
-        raise HTTPException(status_code=404, detail="User not found")
-    return user
+def read_users_me(current_user: models.User = Depends(get_current_user)):
+    return current_user
 
 
+# ==========================================
+# CRUD Inventario de Ingredientes Personales
+# ==========================================
+
+@app.post("/ingredients", response_model=UserIngredientResponse)
+def add_ingredient(
+    ingredient_data: IngredientCreate, 
+    db: Session = Depends(get_db), 
+    current_user: models.User = Depends(get_current_user)
+):
+    # Limpiar espacios e igualar a minúsculas para evitar duplicados por formato
+    ing_name = ingredient_data.name.strip().lower()
+
+    # 1. Validar o registrar el ingrediente en el catálogo general
+    db_ingredient = db.query(models.Ingredient).filter(models.Ingredient.name == ing_name).first()
+    if not db_ingredient:
+        db_ingredient = models.Ingredient(name=ing_name)
+        db.add(db_ingredient)
+        db.commit()
+        db.refresh(db_ingredient)
+
+    # 2. Verificar si el usuario ya tiene ese ingrediente en su inventario
+    user_ing = db.query(models.UserIngredient).filter(
+        models.UserIngredient.user_id == current_user.id,
+        models.UserIngredient.ingredient_id == db_ingredient.id
+    ).first()
+
+    if user_ing:
+        # Si ya existe, actualizamos la cantidad
+        user_ing.quantity = ingredient_data.quantity
+    else:
+        # Si no existe en su inventario, lo creamos
+        user_ing = models.UserIngredient(
+            user_id=current_user.id,
+            ingredient_id=db_ingredient.id,
+            quantity=ingredient_data.quantity
+        )
+        db.add(user_ing)
+
+    db.commit()
+    db.refresh(user_ing)
+
+    # Retornamos estructurando la respuesta esperada
+    return UserIngredientResponse(
+        id=user_ing.id,
+        ingredient_name=db_ingredient.name,
+        quantity=user_ing.quantity
+    )
+
+
+# ==========================================
 # CRUD Estudiantes
-# Para este CRUD se necesita verificar el token JWT en cada endpoint.
+# ==========================================
 
-# GET - Obtener todos los estudiantes
 @app.get("/students", response_model=list[StudentResponse])
 def get_students(db: Session = Depends(get_db), email: str = Depends(auth.verify_token)):
     if not email:
@@ -145,7 +213,6 @@ def get_students(db: Session = Depends(get_db), email: str = Depends(auth.verify
     return students
 
 
-# POST - Crear estudiante
 @app.post("/students", response_model=StudentResponse)
 def create_student(student: StudentCreate, db: Session = Depends(get_db), email: str = Depends(auth.verify_token)):
     if not email:
@@ -168,7 +235,6 @@ def create_student(student: StudentCreate, db: Session = Depends(get_db), email:
     return new_student
 
 
-# PUT - Actualizar estudiante
 @app.put("/students/{student_id}", response_model=StudentResponse)
 def update_student(student_id: int, student: StudentCreate, db: Session = Depends(get_db), email: str = Depends(auth.verify_token)):
     if not email:
@@ -188,7 +254,6 @@ def update_student(student_id: int, student: StudentCreate, db: Session = Depend
     return db_student
 
 
-# DELETE - Eliminar estudiante
 @app.delete("/students/{student_id}")
 def delete_student(student_id: int, db: Session = Depends(get_db), email: str = Depends(auth.verify_token)):
     if not email:
