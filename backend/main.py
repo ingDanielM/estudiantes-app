@@ -200,6 +200,27 @@ def add_ingredient(
         quantity=user_ing.quantity
     )
 
+# Endpoint para obtener el inventario completo del usuario, incluyendo el nombre del ingrediente
+@app.get("/ingredients", response_model=list[UserIngredientResponse])
+def get_user_ingredients(
+    db: Session = Depends(get_db), 
+    current_user: models.User = Depends(get_current_user)
+):
+    # Consulta uniendo UserIngredient con el ingrediente del catálogo para obtener el nombre
+    items = db.query(models.UserIngredient).filter(
+        models.UserIngredient.user_id == current_user.id
+    ).all()
+    
+    result = []
+    for item in items:
+        result.append(
+            UserIngredientResponse(
+                id=item.id,
+                ingredient_name=item.ingredient.name,
+                quantity=item.quantity
+            )
+        )
+    return result
 
 # ==========================================
 # CRUD Estudiantes
