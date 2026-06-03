@@ -81,10 +81,13 @@ class OTPVerify(BaseModel):
     email: EmailStr
     otp_code: str
 
-# Nuevos Esquemas para Ingredientes e Inventario
+# --- Esquemas de Ingredientes ---
 class IngredientCreate(BaseModel):
     name: str
-    quantity: str  # Ejemplo: "200g", "3 unidades"
+    quantity: str
+
+class IngredientUpdate(BaseModel):
+    quantity: str
 
 class UserIngredientResponse(BaseModel):
     id: int
@@ -93,6 +96,23 @@ class UserIngredientResponse(BaseModel):
 
     class Config:
         from_attributes = True
+
+# --- Esquemas de Recetas ---
+class RecipeResponse(BaseModel):
+    id: int
+    nombre_plato: str
+    ingredientes: list[str]
+    pasos: list[str]
+    tiempo_estimado: str
+    nivel_dificultad: str
+    rating: int | None
+    created_at: datetime.datetime
+
+    class Config:
+        from_attributes = True
+
+class RateRecipeRequest(BaseModel):
+    rating: int
 
 
 # ==========================================
@@ -161,10 +181,8 @@ def add_ingredient(
     db: Session = Depends(get_db), 
     current_user: models.User = Depends(get_current_user)
 ):
-    # Limpiar espacios e igualar a minúsculas para evitar duplicados por formato
     ing_name = ingredient_data.name.strip().lower()
 
-    # 1. Validar o registrar el ingrediente en el catálogo general
     db_ingredient = db.query(models.Ingredient).filter(models.Ingredient.name == ing_name).first()
     if not db_ingredient:
         db_ingredient = models.Ingredient(name=ing_name)
@@ -172,17 +190,14 @@ def add_ingredient(
         db.commit()
         db.refresh(db_ingredient)
 
-    # 2. Verificar si el usuario ya tiene ese ingrediente en su inventario
     user_ing = db.query(models.UserIngredient).filter(
         models.UserIngredient.user_id == current_user.id,
         models.UserIngredient.ingredient_id == db_ingredient.id
     ).first()
 
     if user_ing:
-        # Si ya existe, actualizamos la cantidad
         user_ing.quantity = ingredient_data.quantity
     else:
-        # Si no existe en su inventario, lo creamos
         user_ing = models.UserIngredient(
             user_id=current_user.id,
             ingredient_id=db_ingredient.id,
@@ -193,20 +208,18 @@ def add_ingredient(
     db.commit()
     db.refresh(user_ing)
 
-    # Retornamos estructurando la respuesta esperada
     return UserIngredientResponse(
         id=user_ing.id,
         ingredient_name=db_ingredient.name,
         quantity=user_ing.quantity
     )
 
-# Endpoint para obtener el inventario completo del usuario, incluyendo el nombre del ingrediente
+
 @app.get("/ingredients", response_model=list[UserIngredientResponse])
 def get_user_ingredients(
     db: Session = Depends(get_db), 
     current_user: models.User = Depends(get_current_user)
 ):
-    # Consulta uniendo UserIngredient con el ingrediente del catálogo para obtener el nombre
     items = db.query(models.UserIngredient).filter(
         models.UserIngredient.user_id == current_user.id
     ).all()
@@ -222,6 +235,7 @@ def get_user_ingredients(
         )
     return result
 
+
 @app.put("/ingredients/{id}", response_model=UserIngredientResponse)
 def update_user_ingredient(
     id: int,
@@ -229,7 +243,6 @@ def update_user_ingredient(
     db: Session = Depends(get_db),
     current_user: models.User = Depends(get_current_user)
 ):
-    # Buscar el ingrediente asegurando que pertenezca al usuario activo
     user_ing = db.query(models.UserIngredient).filter(
         models.UserIngredient.id == id,
         models.UserIngredient.user_id == current_user.id
@@ -267,6 +280,7 @@ def delete_user_ingredient(
     db.commit()
 
     return {"message": "Ingrediente eliminado de tu inventario correctamente."}
+
 
 # ==========================================
 # CRUD Estudiantes
