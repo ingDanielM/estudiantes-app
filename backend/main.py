@@ -1,6 +1,7 @@
 from fastapi import FastAPI, Depends, HTTPException, status
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.security import OAuth2PasswordRequestForm
+from fastapi.responses import JSONResponse
 from sqlalchemy.orm import Session
 from pydantic import BaseModel, EmailStr
 import models
@@ -42,6 +43,21 @@ def get_current_user(email: str = Depends(auth.verify_token), db: Session = Depe
     if not user:
         raise HTTPException(status_code=401, detail="Usuario no autenticado o no encontrado.")
     return user
+
+
+# ==========================================
+# Controlador Global de Errores para la IA
+# ==========================================
+@app.exception_handler(HTTPException)
+def custom_http_exception_handler(request, exc):
+    """
+    Captura de forma limpia los errores controlados (como los de OpenRouter)
+    para devolver respuestas estructuradas legibles al frontend.
+    """
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={"detail": exc.detail}
+    )
 
 
 # ==========================================
@@ -294,7 +310,6 @@ def generate_recipe(
     db: Session = Depends(get_db),
     current_user: models.User = Depends(get_current_user)
 ):
-    # 1. Leer los ingredientes del usuario desde la BD
     user_ingredients = db.query(models.UserIngredient).filter(
         models.UserIngredient.user_id == current_user.id
     ).all()
@@ -305,34 +320,30 @@ def generate_recipe(
             detail="Tu inventario está vacío. Agrega ingredientes antes de intentar generar una receta con la IA."
         )
 
-    # Extraer únicamente los nombres de los ingredientes para enviárselos al prompt
     ingredients_list = [item.ingredient.name for item in user_ingredients]
 
-    # 2 y 3. Construir prompt, enviar solicitud a OpenRouter y recibir/parsear JSON
+    # Llamado seguro a la capa del servicio LLM
     recipe_data = generate_recipe_from_llm(ingredients_list=ingredients_list)
 
-    # 4. Guardar la receta estructurada en la Base de Datos
     new_recipe = models.Recipe(
         user_id=current_user.id,
         nombre_plato=recipe_data["nombre_plato"],
-        ingredientes=json.dumps(recipe_data["ingredientes"]),  # Serializar lista a string plano para SQLite
-        pasos=json.dumps(recipe_data["pasos"]),                # Serializar lista a string plano para SQLite
+        ingredientes=json.dumps(recipe_data["ingredientes"]),
+        pasos=json.dumps(recipe_data["pasos"]),
         tiempo_estimado=recipe_data["tiempo_estimado"],
         nivel_dificultad=recipe_data["nivel_dificultad"],
-        rating=None  # Inicialmente no tiene estrellas asignadas
+        rating=None
     )
 
     db.add(new_recipe)
     db.commit()
     db.refresh(new_recipe)
 
-    # Retornar la respuesta estructurada de acuerdo a lo mapeado en RecipeResponse
     return RecipeResponse(
         id=new_recipe.id,
         nombre_plato=new_recipe.nombre_plato,
         ingredientes=recipe_data["ingredientes"],
         pasos=recipe_data["pasos"],
-        tiempo_estimated=new_recipe.tiempo_estimado,  # Alineado con el modelo
         tiempo_estimado=new_recipe.tiempo_estimado,
         nivel_dificultad=new_recipe.nivel_dificultad,
         rating=new_recipe.rating,
