@@ -283,6 +283,53 @@ def delete_user_ingredient(
 
 
 # ==========================================
+# Gestión de Recetas (Historial)
+# ==========================================
+
+@app.get("/recipes", response_model=list[RecipeResponse])
+def get_user_recipes(
+    db: Session = Depends(get_db), 
+    current_user: models.User = Depends(get_current_user)
+):
+    # Traer todas las recetas del usuario autenticado
+    db_recipes = db.query(models.Recipe).filter(models.Recipe.user_id == current_user.id).all()
+    
+    recipes_list = []
+    for r in db_recipes:
+        recipes_list.append(
+            RecipeResponse(
+                id=r.id,
+                nombre_plato=r.nombre_plato,
+                ingredientes=json.loads(r.ingredientes),  # Deserializar string a lista
+                pasos=json.loads(r.pasos),                # Deserializar string a lista
+                tiempo_estimado=r.tiempo_estimado,
+                nivel_dificultad=r.nivel_dificultad,
+                rating=r.rating,
+                created_at=r.created_at
+            )
+        )
+    return recipes_list
+
+
+@app.delete("/recipes/{id}")
+def delete_recipe(
+    id: int, 
+    db: Session = Depends(get_db), 
+    current_user: models.User = Depends(get_current_user)
+):
+    recipe = db.query(models.Recipe).filter(
+        models.Recipe.id == id, 
+        models.Recipe.user_id == current_user.id
+    ).first()
+
+    if not recipe:
+        raise HTTPException(status_code=404, detail="Receta no encontrada o no pertenece a tu historial.")
+
+    db.delete(recipe)
+    db.commit()
+    return {"message": "Receta eliminada del historial correctamente."}
+
+# ==========================================
 # CRUD Estudiantes
 # ==========================================
 
